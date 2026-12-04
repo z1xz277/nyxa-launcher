@@ -1,4 +1,5 @@
 use serde::Deserialize;
+#[cfg(test)]
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use thiserror::Error;
@@ -31,8 +32,6 @@ pub enum ReleaseError {
     InsecureUrl,
     #[error("The release URL is invalid.")]
     InvalidUrl,
-    #[error("The installer checksum does not match.")]
-    ChecksumMismatch,
 }
 
 pub fn select_installer_asset(release: &Release) -> Result<&ReleaseAsset, ReleaseError> {
@@ -61,10 +60,12 @@ pub fn parse_checksums(text: &str) -> HashMap<String, String> {
     }).collect()
 }
 
+#[cfg(test)]
 pub fn sha256_hex(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
+#[cfg(test)]
 pub fn verify_checksum(bytes: &[u8], expected: &str) -> bool {
     sha256_hex(bytes).eq_ignore_ascii_case(expected.trim())
 }
