@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="none">
+  <defs>
+    <linearGradient id="nyxa-glass" x1="48" y1="34" x2="210" y2="222" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#F5F5F5" stop-opacity=".26"/>
+      <stop offset=".48" stop-color="#F5F5F5" stop-opacity=".04"/>
+      <stop offset="1" stop-color="#F5F5F5" stop-opacity=".16"/>
+    </linearGradient>
+    <linearGradient id="nyxa-rim" x1="70" y1="42" x2="190" y2="214" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#F5F5F5" stop-opacity=".82"/>
+      <stop offset=".5" stop-color="#A1A1AA" stop-opacity=".18"/>
+      <stop offset="1" stop-color="#F5F5F5" stop-opacity=".52"/>
+    </linearGradient>
+  </defs>
+  <rect width="256" height="256" rx="58" fill="#0A0A0B"/>
+  <rect x="1" y="1" width="254" height="254" rx="57" stroke="#F5F5F5" stroke-opacity=".14" stroke-width="2"/>
+  <path d="M128 34L214 112L188 204H68L42 112L128 34Z" fill="url(#nyxa-glass)" stroke="url(#nyxa-rim)" stroke-width="2"/>
+  <path d="M78 178V78L178 178V78" stroke="#F5F5F5" stroke-width="17" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M78 128L128 78L178 128" stroke="#F5F5F5" stroke-opacity=".34" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M60 112H86" stroke="#F5F5F5" stroke-opacity=".5" stroke-width="3" stroke-linecap="round"/>
+  <path d="M170 112H196" stroke="#F5F5F5" stroke-opacity=".5" stroke-width="3" stroke-linecap="round"/>
+</svg>

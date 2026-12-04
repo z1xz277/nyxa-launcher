@@ -1,0 +1,28 @@
+appId: com.nyxa.launcher
+productName: Nyxa
+artifactName: Nyxa-Setup-${version}.${ext}
+directories:
+  output: release
+files:
+  - dist/**/*
+  - dist-electron/**/*
+  - public/assets/**/*
+  - package.json
+asar: true
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: build/icon.ico
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  installerIcon: build/icon.ico
+  uninstallDisplayName: Nyxa
+  deleteAppDataOnUninstall: false
+publish:
+  provider: github
+  owner: z1xz277
+  repo: nyxa-launcher

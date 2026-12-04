@@ -1,0 +1,17 @@
+node_modules
+dist
+dist-electron
+release
+release-assets
+release-ci
+*.log
+setup/node_modules
+setup/dist
+setup/src-tauri/target
+setup/src-tauri/gen/schemas
+setup/public/assets
+*.exe
+*.blockmap
+audit.json
+artifacts
+vibe_images

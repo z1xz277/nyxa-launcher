@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#0a0a0b" />
+    <title>Nyxa Setup</title>
+  </head>
+  <body>
+    <div class="setup-shell">
+      <div class="setup-titlebar" data-tauri-drag-region>
+        <span>Nyxa Setup</span>
+        <div class="setup-titlebar-actions">
+          <button id="minimize" aria-label="Minimize setup">−</button>
+          <button id="close" aria-label="Close setup">×</button>
+        </div>
+      </div>
+      <main class="setup-card">
+        <div class="setup-mark" aria-hidden="true">
+          <img src="./assets/nyxa-mark.svg" alt="" />
+          <span class="setup-mark-shine"></span>
+        </div>
+        <p class="setup-eyebrow">NYXA FOR WINDOWS</p>
+        <h1 id="setup-title">A cleaner way to launch.</h1>
+        <p id="setup-message" class="setup-message">Get the latest verified Nyxa release from GitHub.</p>
+        <div id="setup-progress" class="setup-progress" hidden>
+          <div class="setup-progress-ring">
+            <svg viewBox="0 0 104 104" aria-hidden="true">
+              <circle class="setup-progress-track" cx="52" cy="52" r="44" />
+              <circle id="setup-progress-fill" class="setup-progress-fill" cx="52" cy="52" r="44" />
+            </svg>
+            <span id="setup-percent">0%</span>
+          </div>
+          <div class="setup-progress-meta"><span id="setup-version"></span><span>SHA-256 verified</span></div>
+        </div>
+        <div id="setup-actions" class="setup-actions">
+          <button id="primary" class="setup-primary">Continue</button>
+          <button id="secondary" class="setup-secondary" hidden>Cancel</button>
+          <button id="release-link" class="setup-release-link" hidden>Open release page</button>
+        </div>
+        <p class="setup-footnote">Verified with SHA-256 · No account required</p>
+      </main>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

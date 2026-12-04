@@ -1,0 +1,47 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag to build
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run package:win
+      - run: npm ci --prefix setup
+      - run: npm --prefix setup test
+      - run: npm --prefix setup run tauri build
+      - name: Stage release assets
+        shell: bash
+        run: |
+          mkdir -p release-assets
+          cp release/Nyxa-Setup-*.exe release-assets/
+          cp "setup/src-tauri/target/release/bundle/nsis/"*-setup.exe release-assets/Nyxa-Online-Setup.exe
+          node scripts/generate-checksums.mjs release-assets
+      - name: Create draft release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          gh release create "$RELEASE_TAG" release-assets/* --draft --title "Nyxa $RELEASE_TAG" --notes "Nyxa $RELEASE_TAG — liquid glass refresh, Windows installer, and verified online setup."
