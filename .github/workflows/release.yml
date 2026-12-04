@@ -36,7 +36,7 @@ jobs:
         run: |
           mkdir -p release-assets
           cp release/Nyxa-Setup-*.exe release-assets/
-          cp "setup/src-tauri/target/release/bundle/nsis/"*-setup.exe release-assets/Nyxa-Online-Setup.exe
+          cp setup/src-tauri/target/release/nyxa-online-setup.exe release-assets/Nyxa-Online-Setup.exe
           node scripts/generate-checksums.mjs release-assets
       - name: Create draft release
         shell: bash
