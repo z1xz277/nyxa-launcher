@@ -1,8 +1,8 @@
 {
   "name": "nyxa",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": true,
-  "description": "Nyxa — a clean, minimal desktop launcher.",
+  "description": "Nyxa — a minimal Windows bootstrapper for Roblox.",
   "type": "module",
   "main": "dist-electron/main/main.js",
   "scripts": {

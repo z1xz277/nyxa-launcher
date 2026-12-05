@@ -1,38 +1,61 @@
-import { describe, expect, it } from 'vitest';
-import { DEFAULT_SETTINGS, normalizeSettings } from '../src/shared/settings';
+import { describe, expect, test } from 'vitest';
+import { DEFAULT_SETTINGS, MAX_SAVED_GAMES, normalizeChannel, normalizeSettings } from '../src/shared/settings';
+
+const game = {
+  placeId: '1818',
+  universeId: '99',
+  name: 'Doors',
+  creator: 'LSPLASH',
+  iconUrl: 'https://tr.rbxcdn.com/icon.png',
+};
 
 describe('normalizeSettings', () => {
-  it('returns defaults when no settings are supplied', () => {
-    expect(normalizeSettings(undefined)).toEqual(DEFAULT_SETTINGS);
+  test('falls back to defaults for an unknown payload', () => {
+    expect(normalizeSettings(null)).toEqual(DEFAULT_SETTINGS);
+    expect(normalizeSettings('nope')).toEqual(DEFAULT_SETTINGS);
   });
 
-  it('preserves valid persisted preferences', () => {
-    const input = {
-      ...DEFAULT_SETTINGS,
-      minimizeToTray: true,
-      fpsPreset: 'performance',
-      executablePath: 'C:\\Games\\Nyx.exe',
-      launchArguments: '--windowed --profile "Cool Place"',
-      backgroundIntensity: 'subtle',
+  test('keeps valid values and drops unsafe ones', () => {
+    const settings = normalizeSettings({
+      launchOnStartup: true,
+      channel: 'ZNext',
+      backgroundIntensity: 'off',
       uiDensity: 'compact',
-    };
-
-    expect(normalizeSettings(input)).toEqual(input);
-  });
-
-  it('replaces invalid values with safe defaults', () => {
-    const result = normalizeSettings({
-      launchOnStartup: 'yes',
-      fpsPreset: 'ultra',
-      backgroundIntensity: 'wild',
-      uiDensity: 'tiny',
-      executablePath: 42,
+      games: [game, { placeId: 'abc' }, { ...game, placeId: '1818' }],
+      lastPlayedPlaceId: '1818',
     });
 
-    expect(result.launchOnStartup).toBe(DEFAULT_SETTINGS.launchOnStartup);
-    expect(result.fpsPreset).toBe(DEFAULT_SETTINGS.fpsPreset);
-    expect(result.backgroundIntensity).toBe(DEFAULT_SETTINGS.backgroundIntensity);
-    expect(result.uiDensity).toBe(DEFAULT_SETTINGS.uiDensity);
-    expect(result.executablePath).toBe('');
+    expect(settings.launchOnStartup).toBe(true);
+    expect(settings.channel).toBe('ZNext');
+    expect(settings.backgroundIntensity).toBe('off');
+    expect(settings.uiDensity).toBe('compact');
+    expect(settings.games).toEqual([game]);
+    expect(settings.lastPlayedPlaceId).toBe('1818');
+  });
+
+  test('rejects a last played place that is not saved', () => {
+    expect(normalizeSettings({ games: [game], lastPlayedPlaceId: '42' }).lastPlayedPlaceId).toBeNull();
+  });
+
+  test('drops icons that are not https', () => {
+    const settings = normalizeSettings({ games: [{ ...game, iconUrl: 'http://tr.rbxcdn.com/icon.png' }] });
+    expect(settings.games[0].iconUrl).toBe('');
+  });
+
+  test('caps the saved library', () => {
+    const games = Array.from({ length: MAX_SAVED_GAMES + 5 }, (_, index) => ({
+      ...game,
+      placeId: String(1000 + index),
+    }));
+    expect(normalizeSettings({ games }).games).toHaveLength(MAX_SAVED_GAMES);
+  });
+});
+
+describe('normalizeChannel', () => {
+  test('accepts simple channel names only', () => {
+    expect(normalizeChannel('')).toBe('');
+    expect(normalizeChannel(' ZNext ')).toBe('ZNext');
+    expect(normalizeChannel('bad/channel')).toBe('');
+    expect(normalizeChannel(42)).toBe('');
   });
 });

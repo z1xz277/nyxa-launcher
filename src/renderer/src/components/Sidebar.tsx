@@ -1,47 +1,93 @@
-import { Info, Rocket, ScrollText } from 'lucide-react';
+import { motion, useReducedMotion } from 'framer-motion';
+import { Home, LayoutGrid, Settings2 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { LogoMark } from './LogoMark';
+import type { ViewId } from '../App';
 
-export function Sidebar() {
-  const { appInfo, openLogs, openSettings, status } = useApp();
-  const statusLabel = status.state === 'running' ? 'App running' : status.state === 'error' ? 'Needs attention' : 'All systems ready';
+interface SidebarProps {
+  view: ViewId;
+  onNavigate: (view: ViewId) => void;
+}
+
+const NAV: { id: ViewId; label: string; icon: typeof Home }[] = [
+  { id: 'home', label: 'Home', icon: Home },
+  { id: 'library', label: 'Library', icon: LayoutGrid },
+  { id: 'settings', label: 'Settings', icon: Settings2 },
+];
+
+export function Sidebar({ view, onNavigate }: SidebarProps) {
+  const { player, checking, games, appInfo } = useApp();
+  const reduceMotion = useReducedMotion();
+
+  const statusLabel = checking
+    ? 'Checking Roblox…'
+    : !player.installed
+      ? 'Roblox not installed'
+      : player.updateAvailable
+        ? 'Update available'
+        : 'Player up to date';
 
   return (
-    <aside className="sidebar sidebar-glass">
-      <div className="sidebar-brand">
-        <div className="brand-mark">
-          <LogoMark className="brand-mark-svg" />
-        </div>
-        <div>
-          <div className="brand-name">Nyxa</div>
-          <div className="brand-caption">Desktop launcher</div>
-        </div>
-      </div>
-
-      <nav className="sidebar-nav" aria-label="Primary navigation">
-        <button type="button" className="nav-item active" aria-current="page">
-          <Rocket size={17} strokeWidth={1.7} />
-          <span>Launcher</span>
-        </button>
-        <button type="button" className="nav-item" onClick={() => void openLogs()}>
-          <ScrollText size={17} strokeWidth={1.7} />
-          <span>Logs</span>
-        </button>
-        <button type="button" className="nav-item" onClick={() => openSettings('about')}>
-          <Info size={17} strokeWidth={1.7} />
-          <span>About</span>
-        </button>
-      </nav>
-
-      <div className="sidebar-footer">
-        <div className="sidebar-status">
-          <span className={`status-dot status-dot-${status.state}`} aria-hidden="true" />
+    <nav className="sidebar" aria-label="Primary">
+      <div className="sidebar-top">
+        <div className="sidebar-brand">
+          <LogoMark className="sidebar-logo" />
           <div>
-            <div className="sidebar-status-label">{statusLabel}</div>
-            <div className="sidebar-status-meta">Nyxa {appInfo.version}</div>
+            <p className="sidebar-name">Nyxa</p>
+            <p className="sidebar-tagline">Roblox bootstrapper</p>
           </div>
         </div>
+
+        <ul className="sidebar-nav">
+          {NAV.map((item) => {
+            const Icon = item.icon;
+            const active = view === item.id;
+            return (
+              <li key={item.id}>
+                <button
+                  type="button"
+                  className={`nav-item ${active ? 'nav-item-active' : ''}`}
+                  onClick={() => onNavigate(item.id)}
+                  aria-current={active ? 'page' : undefined}
+                >
+                  {active ? (
+                    reduceMotion ? (
+                      <span className="nav-pill" />
+                    ) : (
+                      <motion.span
+                        layoutId="nav-pill"
+                        className="nav-pill"
+                        transition={{ type: 'spring', stiffness: 380, damping: 32 }}
+                      />
+                    )
+                  ) : null}
+                  <Icon size={16} strokeWidth={1.7} />
+                  <span className="nav-label">{item.label}</span>
+                  {item.id === 'library' && games.length > 0 ? (
+                    <span className="nav-count">{games.length}</span>
+                  ) : null}
+                </button>
+              </li>
+            );
+          })}
+        </ul>
       </div>
-    </aside>
+
+      <div className="sidebar-status">
+        <span
+          className={`status-dot ${
+            checking ? 'status-dot-idle' : player.updateAvailable || !player.installed ? 'status-dot-warn' : 'status-dot-ok'
+          }`}
+        />
+        <div>
+          <p className="sidebar-status-label">{statusLabel}</p>
+          <p className="sidebar-status-value">
+            {player.latestVersion ? `Latest ${player.latestVersion}` : 'Version unknown'}
+          </p>
+        </div>
+      </div>
+
+      {appInfo ? <p className="sidebar-version">Nyxa {appInfo.version}</p> : null}
+    </nav>
   );
 }

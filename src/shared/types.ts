@@ -1,43 +1,59 @@
-export type FpsPreset = 'default' | 'balanced' | 'performance' | 'max';
-export type ProcessPriority = 'normal' | 'above-normal' | 'high';
 export type BackgroundIntensity = 'off' | 'subtle' | 'normal';
 export type UiDensity = 'comfortable' | 'compact';
-export type LaunchState = 'idle' | 'launching' | 'running' | 'error';
+export type InstallStage = 'checking' | 'downloading' | 'verifying' | 'launching';
+
+export interface SavedGame {
+  placeId: string;
+  universeId: string;
+  name: string;
+  creator: string;
+  iconUrl: string;
+}
 
 export interface NyxaSettings {
   launchOnStartup: boolean;
   minimizeToTray: boolean;
-  closeAfterLaunch: boolean;
-  language: 'en-US';
-  fpsPreset: FpsPreset;
-  processPriority: ProcessPriority;
-  closeBackgroundApps: boolean;
-  cleanTempFiles: boolean;
-  executablePath: string;
-  launchArguments: string;
-  workingDirectory: string;
-  verifyPathBeforeLaunch: boolean;
+  hideAfterLaunch: boolean;
+  autoUpdatePlayer: boolean;
+  channel: string;
   backgroundIntensity: BackgroundIntensity;
   reduceMotion: boolean;
   uiDensity: UiDensity;
+  games: SavedGame[];
+  lastPlayedPlaceId: string | null;
   lastLaunchAt: string | null;
 }
 
-export interface LaunchStatus {
-  state: LaunchState;
-  message: string;
-  updatedAt: string;
+export interface PlayerStatus {
+  installed: boolean;
+  installedVersion: string | null;
+  installedUpload: string | null;
+  playerPath: string | null;
+  latestVersion: string | null;
+  latestUpload: string | null;
+  updateAvailable: boolean;
+  checkedAt: string | null;
+  error: string | null;
 }
 
-export interface LaunchResult {
+export interface ResolvedGame {
+  placeId: string;
+  universeId: string;
+  name: string;
+  creator: string;
+  iconUrl: string;
+  playing: number;
+  visits: number;
+}
+
+export interface InstallProgress {
+  stage: InstallStage;
+  percent: number;
+}
+
+export interface ActionResult {
   ok: boolean;
-  pid?: number;
   error?: string;
-}
-
-export interface PickExecutableResult {
-  canceled: boolean;
-  path?: string;
 }
 
 export interface AppInfo {
@@ -50,12 +66,16 @@ export interface NyxaApi {
   getSettings: () => Promise<NyxaSettings>;
   saveSettings: (settings: NyxaSettings) => Promise<NyxaSettings>;
   resetSettings: () => Promise<NyxaSettings>;
-  pickExecutable: () => Promise<PickExecutableResult>;
-  launchApp: () => Promise<LaunchResult>;
+  getPlayerStatus: () => Promise<PlayerStatus>;
+  checkPlayer: () => Promise<PlayerStatus>;
+  installPlayer: () => Promise<ActionResult>;
+  playGame: (placeId: string) => Promise<ActionResult>;
+  resolveGame: (input: string) => Promise<ResolvedGame>;
+  getGameIcons: (placeIds: string[]) => Promise<Record<string, string>>;
   openLogsFolder: () => Promise<void>;
   getAppInfo: () => Promise<AppInfo>;
   minimizeWindow: () => void;
   toggleMaximizeWindow: () => void;
   closeWindow: () => void;
-  onLaunchStatus: (callback: (status: LaunchStatus) => void) => () => void;
+  onInstallProgress: (callback: (progress: InstallProgress) => void) => () => void;
 }

@@ -1,89 +1,106 @@
-import type {
-  BackgroundIntensity,
-  FpsPreset,
-  NyxaSettings,
-  ProcessPriority,
-  UiDensity,
-} from './types.js';
+import type { BackgroundIntensity, NyxaSettings, SavedGame, UiDensity } from './types.js';
+
+export const MAX_SAVED_GAMES = 24;
 
 export const DEFAULT_SETTINGS: NyxaSettings = {
   launchOnStartup: false,
   minimizeToTray: true,
-  closeAfterLaunch: false,
-  language: 'en-US',
-  fpsPreset: 'default',
-  processPriority: 'normal',
-  closeBackgroundApps: false,
-  cleanTempFiles: false,
-  executablePath: '',
-  launchArguments: '',
-  workingDirectory: '',
-  verifyPathBeforeLaunch: true,
+  hideAfterLaunch: false,
+  autoUpdatePlayer: true,
+  channel: '',
   backgroundIntensity: 'normal',
   reduceMotion: false,
   uiDensity: 'comfortable',
+  games: [],
+  lastPlayedPlaceId: null,
   lastLaunchAt: null,
 };
 
-const fpsPresets: FpsPreset[] = ['default', 'balanced', 'performance', 'max'];
-const processPriorities: ProcessPriority[] = ['normal', 'above-normal', 'high'];
-const backgroundIntensities: BackgroundIntensity[] = ['off', 'subtle', 'normal'];
-const uiDensities: UiDensity[] = ['comfortable', 'compact'];
+const INTENSITIES: BackgroundIntensity[] = ['off', 'subtle', 'normal'];
+const DENSITIES: UiDensity[] = ['comfortable', 'compact'];
 
-function record(value: unknown): Record<string, unknown> {
-  return value !== null && typeof value === 'object'
-    ? (value as Record<string, unknown>)
-    : {};
-}
-
-function booleanOr(value: unknown, fallback: boolean): boolean {
+function readBoolean(value: unknown, fallback: boolean): boolean {
   return typeof value === 'boolean' ? value : fallback;
 }
 
-function stringOr(value: unknown, fallback: string): string {
-  return typeof value === 'string' ? value.trim() : fallback;
+function readString(value: unknown, fallback: string): string {
+  return typeof value === 'string' ? value : fallback;
 }
 
-function enumOr<T extends string>(value: unknown, allowed: T[], fallback: T): T {
-  return typeof value === 'string' && allowed.includes(value as T)
-    ? (value as T)
-    : fallback;
+function readNullableString(value: unknown): string | null {
+  return typeof value === 'string' && value.length > 0 ? value : null;
+}
+
+export function normalizeChannel(value: unknown): string {
+  if (typeof value !== 'string') {
+    return '';
+  }
+  const channel = value.trim();
+  return /^[A-Za-z0-9]{1,32}$/.test(channel) ? channel : '';
+}
+
+function normalizeGame(value: unknown): SavedGame | null {
+  if (!value || typeof value !== 'object') {
+    return null;
+  }
+  const game = value as Record<string, unknown>;
+  const placeId = readString(game.placeId, '');
+  if (!/^\d{1,20}$/.test(placeId)) {
+    return null;
+  }
+  const iconUrl = readString(game.iconUrl, '');
+  return {
+    placeId,
+    universeId: readString(game.universeId, ''),
+    name: readString(game.name, 'Untitled experience').slice(0, 120),
+    creator: readString(game.creator, '').slice(0, 80),
+    iconUrl: iconUrl.startsWith('https://') ? iconUrl : '',
+  };
+}
+
+export function normalizeGames(value: unknown): SavedGame[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  const games: SavedGame[] = [];
+  const seen = new Set<string>();
+  for (const entry of value) {
+    const game = normalizeGame(entry);
+    if (!game || seen.has(game.placeId)) {
+      continue;
+    }
+    seen.add(game.placeId);
+    games.push(game);
+    if (games.length === MAX_SAVED_GAMES) {
+      break;
+    }
+  }
+  return games;
 }
 
 export function normalizeSettings(value: unknown): NyxaSettings {
-  const input = record(value);
+  const source = (value && typeof value === 'object' ? value : {}) as Record<string, unknown>;
+  const games = normalizeGames(source.games);
+  const lastPlayedPlaceId = readNullableString(source.lastPlayedPlaceId);
 
   return {
-    launchOnStartup: booleanOr(input.launchOnStartup, DEFAULT_SETTINGS.launchOnStartup),
-    minimizeToTray: booleanOr(input.minimizeToTray, DEFAULT_SETTINGS.minimizeToTray),
-    closeAfterLaunch: booleanOr(input.closeAfterLaunch, DEFAULT_SETTINGS.closeAfterLaunch),
-    language: 'en-US',
-    fpsPreset: enumOr(input.fpsPreset, fpsPresets, DEFAULT_SETTINGS.fpsPreset),
-    processPriority: enumOr(
-      input.processPriority,
-      processPriorities,
-      DEFAULT_SETTINGS.processPriority,
-    ),
-    closeBackgroundApps: booleanOr(
-      input.closeBackgroundApps,
-      DEFAULT_SETTINGS.closeBackgroundApps,
-    ),
-    cleanTempFiles: booleanOr(input.cleanTempFiles, DEFAULT_SETTINGS.cleanTempFiles),
-    executablePath: stringOr(input.executablePath, DEFAULT_SETTINGS.executablePath),
-    launchArguments: stringOr(input.launchArguments, DEFAULT_SETTINGS.launchArguments),
-    workingDirectory: stringOr(input.workingDirectory, DEFAULT_SETTINGS.workingDirectory),
-    verifyPathBeforeLaunch: booleanOr(
-      input.verifyPathBeforeLaunch,
-      DEFAULT_SETTINGS.verifyPathBeforeLaunch,
-    ),
-    backgroundIntensity: enumOr(
-      input.backgroundIntensity,
-      backgroundIntensities,
-      DEFAULT_SETTINGS.backgroundIntensity,
-    ),
-    reduceMotion: booleanOr(input.reduceMotion, DEFAULT_SETTINGS.reduceMotion),
-    uiDensity: enumOr(input.uiDensity, uiDensities, DEFAULT_SETTINGS.uiDensity),
-    lastLaunchAt:
-      typeof input.lastLaunchAt === 'string' ? input.lastLaunchAt : DEFAULT_SETTINGS.lastLaunchAt,
+    launchOnStartup: readBoolean(source.launchOnStartup, DEFAULT_SETTINGS.launchOnStartup),
+    minimizeToTray: readBoolean(source.minimizeToTray, DEFAULT_SETTINGS.minimizeToTray),
+    hideAfterLaunch: readBoolean(source.hideAfterLaunch, DEFAULT_SETTINGS.hideAfterLaunch),
+    autoUpdatePlayer: readBoolean(source.autoUpdatePlayer, DEFAULT_SETTINGS.autoUpdatePlayer),
+    channel: normalizeChannel(source.channel),
+    backgroundIntensity: INTENSITIES.includes(source.backgroundIntensity as BackgroundIntensity)
+      ? (source.backgroundIntensity as BackgroundIntensity)
+      : DEFAULT_SETTINGS.backgroundIntensity,
+    reduceMotion: readBoolean(source.reduceMotion, DEFAULT_SETTINGS.reduceMotion),
+    uiDensity: DENSITIES.includes(source.uiDensity as UiDensity)
+      ? (source.uiDensity as UiDensity)
+      : DEFAULT_SETTINGS.uiDensity,
+    games,
+    lastPlayedPlaceId:
+      lastPlayedPlaceId && games.some((game) => game.placeId === lastPlayedPlaceId)
+        ? lastPlayedPlaceId
+        : null,
+    lastLaunchAt: readNullableString(source.lastLaunchAt),
   };
 }

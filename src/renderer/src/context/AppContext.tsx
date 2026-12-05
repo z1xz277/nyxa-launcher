@@ -9,212 +9,243 @@ import {
   type ReactNode,
 } from 'react';
 import { DEFAULT_SETTINGS } from '../../../shared/settings';
-import type { AppInfo, LaunchStatus, NyxaSettings } from '../../../shared/types';
-
-export type SettingsTab = 'general' | 'performance' | 'launch' | 'appearance' | 'about';
+import type {
+  AppInfo,
+  InstallProgress,
+  NyxaSettings,
+  PlayerStatus,
+  SavedGame,
+} from '../../../shared/types';
 
 export interface Notice {
   id: number;
   message: string;
-  tone: 'neutral' | 'error';
+  tone: 'success' | 'error';
 }
 
 interface AppContextValue {
   settings: NyxaSettings;
-  appInfo: AppInfo;
-  status: LaunchStatus;
-  settingsOpen: boolean;
-  activeSettingsTab: SettingsTab;
-  notice: Notice | null;
-  openSettings: (tab?: SettingsTab) => void;
-  closeSettings: () => void;
-  updateSettings: (patch: Partial<NyxaSettings>) => void;
+  updateSettings: (patch: Partial<NyxaSettings>) => Promise<void>;
   resetSettings: () => Promise<void>;
-  launch: () => Promise<void>;
-  openLogs: () => Promise<void>;
-  notify: (message: string, tone?: Notice['tone']) => void;
+  notice: Notice | null;
+  showNotice: (message: string, tone?: 'success' | 'error') => void;
+  player: PlayerStatus;
+  checking: boolean;
+  refreshPlayer: () => Promise<void>;
+  installPlayer: () => Promise<void>;
+  installing: boolean;
+  progress: InstallProgress | null;
+  games: SavedGame[];
+  icons: Record<string, string>;
+  addGame: (input: string) => Promise<boolean>;
+  removeGame: (placeId: string) => Promise<void>;
+  play: (placeId: string) => Promise<void>;
+  selected: string | null;
+  setSelected: (placeId: string | null) => void;
+  appInfo: AppInfo | null;
 }
+
+const EMPTY_PLAYER: PlayerStatus = {
+  installed: false,
+  installedVersion: null,
+  installedUpload: null,
+  playerPath: null,
+  latestVersion: null,
+  latestUpload: null,
+  updateAvailable: false,
+  checkedAt: null,
+  error: null,
+};
 
 const AppContext = createContext<AppContextValue | null>(null);
 
-const initialStatus: LaunchStatus = {
-  state: 'idle',
-  message: 'Ready when you are.',
-  updatedAt: new Date().toISOString(),
-};
-
 export function AppProvider({ children }: { children: ReactNode }) {
   const [settings, setSettings] = useState<NyxaSettings>(DEFAULT_SETTINGS);
-  const [appInfo, setAppInfo] = useState<AppInfo>({
-    version: '1.0.0',
-    platform: 'unknown',
-    logsPath: '',
-  });
-  const [status, setStatus] = useState<LaunchStatus>(initialStatus);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [activeSettingsTab, setActiveSettingsTab] = useState<SettingsTab>('general');
+  const [player, setPlayer] = useState<PlayerStatus>(EMPTY_PLAYER);
+  const [checking, setChecking] = useState(true);
+  const [installing, setInstalling] = useState(false);
+  const [progress, setProgress] = useState<InstallProgress | null>(null);
+  const [icons, setIcons] = useState<Record<string, string>>({});
+  const [selected, setSelected] = useState<string | null>(null);
+  const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
-  const settingsRef = useRef(settings);
-  const saveQueue = useRef<Promise<void>>(Promise.resolve());
+  const noticeTimer = useRef<number>(0);
 
-  const notify = useCallback((message: string, tone: Notice['tone'] = 'neutral') => {
+  const showNotice = useCallback((message: string, tone: 'success' | 'error' = 'success') => {
+    window.clearTimeout(noticeTimer.current);
     setNotice({ id: Date.now(), message, tone });
+    noticeTimer.current = window.setTimeout(() => setNotice(null), 3600);
+  }, []);
+
+  const refreshPlayer = useCallback(async () => {
+    setChecking(true);
+    try {
+      setPlayer(await window.nyxa.checkPlayer());
+    } catch {
+      setPlayer((current) => ({ ...current, error: 'Could not reach Roblox.' }));
+    } finally {
+      setChecking(false);
+    }
   }, []);
 
   useEffect(() => {
-    let mounted = true;
-    if (!window.nyxa) {
-      return;
-    }
-
-    void window.nyxa
-      .getSettings()
-      .then((saved) => {
-        if (mounted) {
-          settingsRef.current = saved;
-          setSettings(saved);
-        }
-      })
-      .catch(() => notify('Nyxa could not load saved settings.', 'error'));
-
-    void window.nyxa.getAppInfo().then((info) => {
-      if (mounted) {
-        setAppInfo(info);
-      }
-    });
-
-    const unsubscribe = window.nyxa.onLaunchStatus((nextStatus) => {
-      if (mounted) {
-        setStatus(nextStatus);
-      }
-    });
-
-    return () => {
-      mounted = false;
-      unsubscribe();
-    };
-  }, [notify]);
-
-  useEffect(() => {
-    if (!notice) {
-      return;
-    }
-    const timeout = window.setTimeout(() => setNotice(null), 4200);
-    return () => window.clearTimeout(timeout);
-  }, [notice]);
-
-  const openSettings = useCallback((tab: SettingsTab = 'general') => {
-    setActiveSettingsTab(tab);
-    setSettingsOpen(true);
-  }, []);
-
-  const closeSettings = useCallback(() => setSettingsOpen(false), []);
-
-  const updateSettings = useCallback(
-    (patch: Partial<NyxaSettings>) => {
-      const next = { ...settingsRef.current, ...patch };
-      settingsRef.current = next;
-      setSettings(next);
-
-      if (!window.nyxa) {
+    let active = true;
+    void (async () => {
+      const loaded = await window.nyxa.getSettings();
+      if (!active) {
         return;
       }
+      setSettings(loaded);
+      setSelected(loaded.lastPlayedPlaceId ?? loaded.games[0]?.placeId ?? null);
+      setAppInfo(await window.nyxa.getAppInfo());
+      await refreshPlayer();
+    })();
+    const unsubscribe = window.nyxa.onInstallProgress((value) => setProgress(value));
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [refreshPlayer]);
 
-      saveQueue.current = saveQueue.current
-        .then(() => window.nyxa.saveSettings(next))
-        .then((saved) => {
-          if (settingsRef.current === next) {
-            settingsRef.current = saved;
-            setSettings(saved);
-          }
-        })
-        .catch(() => notify('Nyxa could not save that setting.', 'error'));
-    },
-    [notify],
-  );
+  useEffect(() => {
+    const placeIds = settings.games.map((game) => game.placeId);
+    if (placeIds.length === 0) {
+      setIcons({});
+      return;
+    }
+    let active = true;
+    void window.nyxa.getGameIcons(placeIds).then((loaded) => {
+      if (active) {
+        setIcons(loaded);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [settings.games]);
+
+  const updateSettings = useCallback(async (patch: Partial<NyxaSettings>) => {
+    const saved = await window.nyxa.saveSettings({ ...settings, ...patch });
+    setSettings(saved);
+  }, [settings]);
 
   const resetSettings = useCallback(async () => {
-    if (!window.nyxa) {
-      settingsRef.current = DEFAULT_SETTINGS;
-      setSettings(DEFAULT_SETTINGS);
-      return;
-    }
-    try {
-      const defaults = await window.nyxa.resetSettings();
-      settingsRef.current = defaults;
-      setSettings(defaults);
-      notify('Settings reset to defaults.');
-    } catch {
-      notify('Nyxa could not reset settings.', 'error');
-    }
-  }, [notify]);
+    const saved = await window.nyxa.resetSettings();
+    setSettings(saved);
+    setSelected(saved.games[0]?.placeId ?? null);
+    showNotice('Settings reset to defaults.');
+  }, [showNotice]);
 
-  const launch = useCallback(async () => {
-    if (!settingsRef.current.executablePath) {
-      openSettings('launch');
-      notify('Choose an executable to get started.');
-      return;
+  const installPlayer = useCallback(async () => {
+    setInstalling(true);
+    setProgress({ stage: 'checking', percent: 2 });
+    const result = await window.nyxa.installPlayer();
+    setInstalling(false);
+    setProgress(null);
+    if (result.ok) {
+      showNotice('Roblox is installing. Nyxa will pick up the new version.');
+      window.setTimeout(() => void refreshPlayer(), 12000);
+    } else {
+      showNotice(result.error ?? 'The install failed.', 'error');
     }
-    if (!window.nyxa) {
-      notify('Launching is only available in the desktop app.', 'error');
-      return;
-    }
-    try {
-      const result = await window.nyxa.launchApp();
-      if (result.ok) {
-        const saved = await window.nyxa.getSettings();
-        settingsRef.current = saved;
-        setSettings(saved);
-      } else if (result.error) {
-        notify(result.error, 'error');
+  }, [refreshPlayer, showNotice]);
+
+  const addGame = useCallback(
+    async (input: string) => {
+      try {
+        const game = await window.nyxa.resolveGame(input);
+        if (settings.games.some((entry) => entry.placeId === game.placeId)) {
+          showNotice(`${game.name} is already in your library.`, 'error');
+          return false;
+        }
+        const saved: SavedGame = {
+          placeId: game.placeId,
+          universeId: game.universeId,
+          name: game.name,
+          creator: game.creator,
+          iconUrl: game.iconUrl,
+        };
+        await updateSettings({ games: [...settings.games, saved] });
+        setSelected(game.placeId);
+        showNotice(`${game.name} added.`);
+        return true;
+      } catch (error) {
+        showNotice(error instanceof Error ? error.message : 'That game could not be found.', 'error');
+        return false;
       }
-    } catch {
-      notify('Nyxa could not reach the launcher service.', 'error');
-    }
-  }, [notify, openSettings]);
+    },
+    [settings.games, showNotice, updateSettings],
+  );
 
-  const openLogs = useCallback(async () => {
-    if (!window.nyxa) {
-      notify('Logs are only available in the desktop app.', 'error');
-      return;
-    }
-    try {
-      await window.nyxa.openLogsFolder();
-    } catch {
-      notify('Nyxa could not open the logs folder.', 'error');
-    }
-  }, [notify]);
+  const removeGame = useCallback(
+    async (placeId: string) => {
+      const games = settings.games.filter((game) => game.placeId !== placeId);
+      await updateSettings({
+        games,
+        lastPlayedPlaceId: settings.lastPlayedPlaceId === placeId ? null : settings.lastPlayedPlaceId,
+      });
+      if (selected === placeId) {
+        setSelected(games[0]?.placeId ?? null);
+      }
+      showNotice('Removed from your library.');
+    },
+    [selected, settings.games, settings.lastPlayedPlaceId, showNotice, updateSettings],
+  );
+
+  const play = useCallback(
+    async (placeId: string) => {
+      const result = await window.nyxa.playGame(placeId);
+      if (result.ok) {
+        setSelected(placeId);
+        setSettings((current) => ({ ...current, lastPlayedPlaceId: placeId }));
+        showNotice('Roblox is starting.');
+      } else {
+        showNotice(result.error ?? 'Roblox could not be started.', 'error');
+      }
+    },
+    [showNotice],
+  );
 
   const value = useMemo<AppContextValue>(
     () => ({
       settings,
-      appInfo,
-      status,
-      settingsOpen,
-      activeSettingsTab,
-      notice,
-      openSettings,
-      closeSettings,
       updateSettings,
       resetSettings,
-      launch,
-      openLogs,
-      notify,
+      notice,
+      showNotice,
+      player,
+      checking,
+      refreshPlayer,
+      installPlayer,
+      installing,
+      progress,
+      games: settings.games,
+      icons,
+      addGame,
+      removeGame,
+      play,
+      selected,
+      setSelected,
+      appInfo,
     }),
     [
-      settings,
+      addGame,
       appInfo,
-      status,
-      settingsOpen,
-      activeSettingsTab,
+      checking,
+      icons,
+      installPlayer,
+      installing,
       notice,
-      openSettings,
-      closeSettings,
-      updateSettings,
+      play,
+      player,
+      progress,
+      refreshPlayer,
+      removeGame,
       resetSettings,
-      launch,
-      openLogs,
-      notify,
+      selected,
+      settings,
+      showNotice,
+      updateSettings,
     ],
   );
 

@@ -15,3 +15,5 @@ setup/public/assets
 audit.json
 artifacts
 vibe_images
+release-fixed
+release-verify

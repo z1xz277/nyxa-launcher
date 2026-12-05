@@ -1,38 +1,48 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, shell, Tray } from 'electron';
-import { spawn, type ChildProcess } from 'node:child_process';
-import { appendFile, mkdir } from 'node:fs/promises';
+import { app, BrowserWindow, ipcMain, Menu, nativeImage, shell, Tray } from 'electron';
+import { spawn } from 'node:child_process';
+import { createWriteStream } from 'node:fs';
+import { appendFile, mkdir, readdir, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import Store from 'electron-store';
 import {
-  defaultWorkingDirectory,
-  validateExecutablePath,
-  validateWorkingDirectory,
-} from './launcher.js';
-import { parseLaunchArguments } from '../shared/launch.js';
+  buildInstallerUrl,
+  buildLaunchUrl,
+  buildVersionUrl,
+  compareVersionStrings,
+  DEFAULT_INSTALLER_HOST,
+  INSTALLER_FILE,
+  isInstallerHost,
+  isRobloxAssetHost,
+  isVersionFolder,
+  MAX_INSTALLER_BYTES,
+  parseClientVersion,
+  parsePlaceId,
+  PLAYER_EXECUTABLE,
+} from './roblox.js';
 import { DEFAULT_SETTINGS, normalizeSettings } from '../shared/settings.js';
 import type {
+  ActionResult,
   AppInfo,
-  LaunchResult,
-  LaunchStatus,
+  InstallProgress,
   NyxaSettings,
-  PickExecutableResult,
+  PlayerStatus,
+  ResolvedGame,
 } from '../shared/types.js';
 
 const moduleDirectory = path.dirname(fileURLToPath(import.meta.url));
 const logsPath = path.join(app.getPath('userData'), 'logs');
+const downloadPath = path.join(app.getPath('temp'), 'Nyxa');
 const store = new Store<NyxaSettings>({ defaults: DEFAULT_SETTINGS });
 
 let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
-let launchedProcess: ChildProcess | null = null;
 let isQuitting = false;
-
-let launchStatus: LaunchStatus = {
-  state: 'idle',
-  message: 'Ready when you are.',
-  updatedAt: new Date().toISOString(),
-};
+let installing = false;
+let lastProgressAt = 0;
+const iconCache = new Map<string, string>();
 
 function log(message: string): void {
   const line = `[${new Date().toISOString()}] ${message}\n`;
@@ -41,45 +51,400 @@ function log(message: string): void {
     .catch(() => undefined);
 }
 
-function sendStatus(status: LaunchStatus): void {
-  launchStatus = status;
-  mainWindow?.webContents.send('launch-status', status);
-}
-
 function trustedSender(event: Electron.IpcMainInvokeEvent): boolean {
   return event.sender === mainWindow?.webContents;
+}
+
+function sendProgress(progress: InstallProgress): void {
+  const now = Date.now();
+  if (progress.percent < 100 && now - lastProgressAt < 120) {
+    return;
+  }
+  lastProgressAt = now;
+  mainWindow?.webContents.send('install-progress', progress);
 }
 
 function applyPreferences(settings: NyxaSettings): void {
   app.setLoginItemSettings({ openAtLogin: settings.launchOnStartup });
 }
 
-function createTray(): void {
-  if (tray || !Menu) {
-    return;
+function versionsDirectory(): string {
+  const localAppData = process.env.LOCALAPPDATA ?? app.getPath('appData');
+  return path.join(localAppData, 'Roblox', 'Versions');
+}
+
+async function readInstalledPlayer(): Promise<{
+  upload: string | null;
+  playerPath: string | null;
+}> {
+  let entries: string[];
+  try {
+    entries = await readdir(versionsDirectory());
+  } catch {
+    return { upload: null, playerPath: null };
   }
 
+  const candidates: { upload: string; playerPath: string }[] = [];
+  for (const entry of entries) {
+    if (!isVersionFolder(entry)) {
+      continue;
+    }
+    const playerPath = path.join(versionsDirectory(), entry, PLAYER_EXECUTABLE);
+    try {
+      await stat(playerPath);
+      candidates.push({ upload: entry, playerPath });
+    } catch {
+      // folder without a player binary
+    }
+  }
+
+  if (candidates.length === 0) {
+    return { upload: null, playerPath: null };
+  }
+  candidates.sort((a, b) => compareVersionStrings(b.upload, a.upload));
+  return { upload: candidates[0].upload, playerPath: candidates[0].playerPath };
+}
+
+async function fetchJson(url: string): Promise<unknown> {
+  const response = await fetch(url, {
+    headers: { accept: 'application/json' },
+    signal: AbortSignal.timeout(20000),
+  });
+  if (!response.ok) {
+    throw new Error(`Roblox returned ${response.status}.`);
+  }
+  return response.json();
+}
+
+async function fetchLatestVersion(channel: string): Promise<{ version: string; clientVersionUpload: string }> {
+  const parsed = parseClientVersion(await fetchJson(buildVersionUrl(channel)));
+  if (!parsed) {
+    throw new Error('Roblox returned an unexpected version payload.');
+  }
+  return parsed;
+}
+
+async function readPlayerStatus(checkLatest: boolean): Promise<PlayerStatus> {
+  const settings = normalizeSettings(store.store);
+  const installed = await readInstalledPlayer();
+  const status: PlayerStatus = {
+    installed: Boolean(installed.playerPath),
+    installedVersion: null,
+    installedUpload: installed.upload,
+    playerPath: installed.playerPath,
+    latestVersion: null,
+    latestUpload: null,
+    updateAvailable: false,
+    checkedAt: null,
+    error: null,
+  };
+
+  if (!checkLatest) {
+    return status;
+  }
+
+  try {
+    const latest = await fetchLatestVersion(settings.channel);
+    status.latestVersion = latest.version;
+    status.latestUpload = latest.clientVersionUpload;
+    status.checkedAt = new Date().toISOString();
+    status.updateAvailable = Boolean(
+      status.installed && status.latestUpload && status.installedUpload !== status.latestUpload,
+    );
+  } catch (error) {
+    status.error = error instanceof Error ? error.message : 'Could not reach Roblox.';
+    log(`Version check failed: ${status.error}`);
+  }
+
+  return status;
+}
+
+async function resolveInstallerHost(): Promise<string> {
+  try {
+    const payload = (await fetchJson('https://clientsettings.roblox.com/v1/installer-cdns')) as Record<
+      string,
+      unknown
+    >;
+    const hosts = Object.entries(payload)
+      .filter(([, weight]) => typeof weight === 'number' && weight > 0)
+      .map(([host]) => host)
+      .filter(isInstallerHost);
+    return hosts[0] ?? DEFAULT_INSTALLER_HOST;
+  } catch {
+    return DEFAULT_INSTALLER_HOST;
+  }
+}
+
+async function verifyAuthenticode(filePath: string): Promise<{ ok: boolean; reason?: string }> {
+  return new Promise((resolve) => {
+    const script =
+      '$s = Get-AuthenticodeSignature -LiteralPath $env:NYXA_FILE; @{ status = $s.Status.ToString(); subject = $s.SignerCertificate.Subject } | ConvertTo-Json -Compress';
+    const child = spawn(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-Command', script],
+      {
+        env: { ...process.env, NYXA_FILE: filePath },
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      },
+    );
+
+    let output = '';
+    child.stdout?.on('data', (chunk: Buffer) => {
+      output += chunk.toString('utf8');
+    });
+    child.once('error', () => resolve({ ok: false, reason: 'Could not verify the installer signature.' }));
+    child.once('close', () => {
+      try {
+        const parsed = JSON.parse(output) as { status?: string; subject?: string };
+        const signed = parsed.status === 'Valid';
+        const fromRoblox = /Roblox/i.test(parsed.subject ?? '');
+        if (signed && fromRoblox) {
+          resolve({ ok: true });
+          return;
+        }
+        resolve({
+          ok: false,
+          reason: signed
+            ? 'The installer is signed, but not by Roblox Corporation.'
+            : 'The installer signature could not be verified.',
+        });
+      } catch {
+        resolve({ ok: false, reason: 'Could not read the installer signature.' });
+      }
+    });
+  });
+}
+
+async function downloadInstaller(host: string): Promise<string> {
+  const target = path.join(downloadPath, INSTALLER_FILE);
+  await mkdir(downloadPath, { recursive: true });
+
+  const response = await fetch(buildInstallerUrl(host), { signal: AbortSignal.timeout(120000) });
+  if (!response.ok || !response.body) {
+    throw new Error(`Roblox returned ${response.status} for the installer.`);
+  }
+
+  const contentType = response.headers.get('content-type') ?? '';
+  if (!/^(application\/(x-msdownload|exe|octet-stream)|binary\/octet-stream)/i.test(contentType)) {
+    throw new Error('Roblox served an unexpected file type.');
+  }
+
+  const declared = Number(response.headers.get('content-length') ?? '0');
+  if (declared > MAX_INSTALLER_BYTES) {
+    throw new Error('The installer is larger than expected.');
+  }
+
+  let received = 0;
+  const counter = new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      received += chunk.byteLength;
+      if (received > MAX_INSTALLER_BYTES) {
+        throw new Error('The installer is larger than expected.');
+      }
+      sendProgress({ stage: 'downloading', percent: Math.min(99, Math.round((received / declared) * 100)) });
+      controller.enqueue(chunk);
+    },
+  });
+
+  await pipeline(
+    Readable.fromWeb(response.body.pipeThrough(counter) as never),
+    createWriteStream(target),
+  );
+  sendProgress({ stage: 'downloading', percent: 100 });
+  return target;
+}
+
+async function installPlayer(): Promise<ActionResult> {
+  if (installing) {
+    return { ok: false, error: 'An install is already running.' };
+  }
+  installing = true;
+  try {
+    sendProgress({ stage: 'checking', percent: 4 });
+    const host = await resolveInstallerHost();
+    const filePath = await downloadInstaller(host);
+
+    sendProgress({ stage: 'verifying', percent: 100 });
+    const signature = await verifyAuthenticode(filePath);
+    if (!signature.ok) {
+      await rm(filePath, { force: true });
+      return { ok: false, error: signature.reason };
+    }
+
+    sendProgress({ stage: 'launching', percent: 100 });
+    const child = spawn(filePath, [], { detached: true, stdio: 'ignore', windowsHide: false });
+    child.once('error', (error) => log(`Installer failed to start: ${error.message}`));
+    child.unref();
+    log(`Started the official Roblox installer from ${host}.`);
+    return { ok: true };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'The install failed.';
+    log(`Install failed: ${message}`);
+    return { ok: false, error: message };
+  } finally {
+    installing = false;
+  }
+}
+
+async function playGame(placeId: string): Promise<ActionResult> {
+  if (!/^\d{1,20}$/.test(placeId)) {
+    return { ok: false, error: 'That place ID is not valid.' };
+  }
+  try {
+    await shell.openExternal(buildLaunchUrl(placeId));
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Roblox could not be started.';
+    log(`Play failed: ${message}`);
+    return { ok: false, error: message };
+  }
+
+  const settings = normalizeSettings(store.store);
+  store.set({ lastPlayedPlaceId: placeId, lastLaunchAt: new Date().toISOString() });
+  log(`Launched place ${placeId} through the official Roblox handler.`);
+
+  if (settings.hideAfterLaunch) {
+    mainWindow?.hide();
+  }
+  return { ok: true };
+}
+
+function readIconUrl(payload: unknown): string {
+  const data = (payload as { data?: { imageUrl?: unknown }[] }).data;
+  const url = data?.[0]?.imageUrl;
+  return typeof url === 'string' ? url : '';
+}
+
+async function resolveGame(input: string): Promise<ResolvedGame> {
+  const placeId = parsePlaceId(input);
+  if (!placeId) {
+    throw new Error('Enter a place ID or a roblox.com game link.');
+  }
+
+  const universe = (await fetchJson(`https://apis.roblox.com/universes/v1/places/${placeId}/universe`)) as {
+    universeId?: unknown;
+  };
+  const universeId = typeof universe.universeId === 'number' ? String(universe.universeId) : '';
+  if (!universeId) {
+    throw new Error('Roblox does not know that place.');
+  }
+
+  const games = (await fetchJson(`https://games.roblox.com/v1/games?universeIds=${universeId}`)) as {
+    data?: {
+      name?: string;
+      playing?: number;
+      visits?: number;
+      creator?: { name?: string };
+    }[];
+  };
+  const game = games.data?.[0];
+  if (!game?.name) {
+    throw new Error('Roblox did not return details for that place.');
+  }
+
+  let iconUrl = '';
+  try {
+    iconUrl = readIconUrl(
+      await fetchJson(
+        `https://thumbnails.roblox.com/v1/games/icons?universeIds=${universeId}&size=512x512&format=Png&isCircular=false`,
+      ),
+    );
+  } catch {
+    iconUrl = '';
+  }
+
+  return {
+    placeId,
+    universeId,
+    name: game.name,
+    creator: game.creator?.name ?? '',
+    iconUrl,
+    playing: game.playing ?? 0,
+    visits: game.visits ?? 0,
+  };
+}
+
+async function readIconDataUrl(url: string): Promise<string> {
+  if (!url.startsWith('https://')) {
+    return '';
+  }
+  let host: string;
+  try {
+    host = new URL(url).hostname;
+  } catch {
+    return '';
+  }
+  if (!isRobloxAssetHost(host)) {
+    return '';
+  }
+
+  const response = await fetch(url, { signal: AbortSignal.timeout(20000) });
+  if (!response.ok) {
+    return '';
+  }
+  const type = response.headers.get('content-type') ?? '';
+  if (!/^image\/(png|jpeg|webp)/i.test(type)) {
+    return '';
+  }
+  const buffer = Buffer.from(await response.arrayBuffer());
+  if (buffer.byteLength > 2 * 1024 * 1024) {
+    return '';
+  }
+  return `data:${type};base64,${buffer.toString('base64')}`;
+}
+
+async function readGameIcons(placeIds: string[]): Promise<Record<string, string>> {
+  const settings = normalizeSettings(store.store);
+  const icons: Record<string, string> = {};
+
+  for (const placeId of placeIds.slice(0, 24)) {
+    if (!/^\d{1,20}$/.test(placeId)) {
+      continue;
+    }
+    const cached = iconCache.get(placeId);
+    if (cached) {
+      icons[placeId] = cached;
+      continue;
+    }
+    const game = settings.games.find((entry) => entry.placeId === placeId);
+    if (!game?.iconUrl) {
+      continue;
+    }
+    try {
+      const dataUrl = await readIconDataUrl(game.iconUrl);
+      if (dataUrl) {
+        iconCache.set(placeId, dataUrl);
+        icons[placeId] = dataUrl;
+      }
+    } catch {
+      // leave the card without art
+    }
+  }
+
+  return icons;
+}
+
+function createTray(): void {
+  if (tray) {
+    return;
+  }
   const iconPath = path.join(app.getAppPath(), 'public', 'assets', 'nyxa-mark-tray.png');
   const icon = nativeImage.createFromPath(iconPath);
   tray = new Tray(icon.isEmpty() ? nativeImage.createEmpty() : icon);
   tray.setToolTip('Nyxa');
-
-  const contextMenu = Menu.buildFromTemplate([
-    {
-      label: 'Open Nyxa',
-      click: () => showMainWindow(),
-    },
-    { type: 'separator' },
-    {
-      label: 'Quit Nyxa',
-      click: () => {
-        isQuitting = true;
-        app.quit();
+  tray.setContextMenu(
+    Menu.buildFromTemplate([
+      { label: 'Open Nyxa', click: () => showMainWindow() },
+      { type: 'separator' },
+      {
+        label: 'Quit Nyxa',
+        click: () => {
+          isQuitting = true;
+          app.quit();
+        },
       },
-    },
-  ]);
-
-  tray.setContextMenu(contextMenu);
+    ]),
+  );
   tray.on('click', () => showMainWindow());
 }
 
@@ -93,131 +458,6 @@ function showMainWindow(): void {
   }
   mainWindow.show();
   mainWindow.focus();
-}
-
-function friendlyLaunchError(error: NodeJS.ErrnoException): string {
-  if (error.code === 'ENOENT') {
-    return 'Nyxa could not find that executable. Check the path in Settings → Launch.';
-  }
-  if (error.code === 'EACCES') {
-    return 'Windows blocked that executable. Check the file permissions or choose another app.';
-  }
-  if (error.code === 'ENOEXEC') {
-    return 'That file is not a valid Windows executable. Choose an .exe or .com file.';
-  }
-  return `Nyxa could not start the app. ${error.message}`;
-}
-
-async function launchApp(): Promise<LaunchResult> {
-  if (launchedProcess) {
-    const message = 'That app is already running.';
-    sendStatus({ state: 'running', message, updatedAt: new Date().toISOString() });
-    return { ok: false, error: message };
-  }
-
-  const settings = normalizeSettings(store.store);
-  const executableError = await validateExecutablePath(
-    settings.executablePath,
-    settings.verifyPathBeforeLaunch,
-  );
-  if (executableError) {
-    sendStatus({ state: 'error', message: executableError, updatedAt: new Date().toISOString() });
-    log(`Launch rejected: ${executableError}`);
-    return { ok: false, error: executableError };
-  }
-
-  const workingDirectoryError = await validateWorkingDirectory(
-    settings.executablePath,
-    settings.workingDirectory,
-  );
-  if (workingDirectoryError) {
-    sendStatus({
-      state: 'error',
-      message: workingDirectoryError,
-      updatedAt: new Date().toISOString(),
-    });
-    log(`Launch rejected: ${workingDirectoryError}`);
-    return { ok: false, error: workingDirectoryError };
-  }
-
-  let args: string[];
-  try {
-    args = parseLaunchArguments(settings.launchArguments);
-  } catch (error) {
-    const message = error instanceof Error ? error.message : 'Check the launch arguments.';
-    sendStatus({ state: 'error', message, updatedAt: new Date().toISOString() });
-    return { ok: false, error: message };
-  }
-
-  sendStatus({
-    state: 'launching',
-    message: 'Starting your app…',
-    updatedAt: new Date().toISOString(),
-  });
-
-  return new Promise<LaunchResult>((resolve) => {
-    let child: ChildProcess;
-    try {
-      child = spawn(settings.executablePath, args, {
-        cwd: settings.workingDirectory || defaultWorkingDirectory(settings.executablePath),
-        shell: false,
-        windowsHide: true,
-        stdio: 'ignore',
-      });
-    } catch (error) {
-      const message = friendlyLaunchError(error as NodeJS.ErrnoException);
-      sendStatus({ state: 'error', message, updatedAt: new Date().toISOString() });
-      log(`Launch failed: ${message}`);
-      resolve({ ok: false, error: message });
-      return;
-    }
-
-    launchedProcess = child;
-    log(
-      `Launching ${settings.executablePath} with ${args.length} argument(s). Performance preset: ${settings.fpsPreset}; priority preference: ${settings.processPriority}.`,
-    );
-
-    child.once('spawn', () => {
-      const launchedAt = new Date().toISOString();
-      store.set('lastLaunchAt', launchedAt);
-      sendStatus({
-        state: 'running',
-        message: 'Your app is running.',
-        updatedAt: launchedAt,
-      });
-      log(`Process started with PID ${child.pid ?? 'unknown'}.`);
-
-      if (settings.closeAfterLaunch) {
-        setTimeout(() => mainWindow?.close(), 180);
-      }
-      resolve({ ok: true, pid: child.pid });
-    });
-
-    child.once('error', (error) => {
-      if (launchedProcess === child) {
-        launchedProcess = null;
-      }
-      const nodeError = error as NodeJS.ErrnoException;
-      const message = friendlyLaunchError(nodeError);
-      sendStatus({ state: 'error', message, updatedAt: new Date().toISOString() });
-      log(`Launch failed: ${message}`);
-      resolve({ ok: false, error: message });
-    });
-
-    child.once('exit', (code, signal) => {
-      if (launchedProcess === child) {
-        launchedProcess = null;
-      }
-      log(`Process exited with code ${code ?? 'unknown'} and signal ${signal ?? 'none'}.`);
-      if (!isQuitting) {
-        sendStatus({
-          state: 'idle',
-          message: 'Your app closed. Ready for another launch.',
-          updatedAt: new Date().toISOString(),
-        });
-      }
-    });
-  });
 }
 
 function registerIpc(): void {
@@ -235,7 +475,6 @@ function registerIpc(): void {
     const settings = normalizeSettings(value);
     store.store = settings;
     applyPreferences(settings);
-    log('Settings saved.');
     return settings;
   });
 
@@ -245,38 +484,54 @@ function registerIpc(): void {
     }
     store.store = { ...DEFAULT_SETTINGS };
     applyPreferences(DEFAULT_SETTINGS);
-    sendStatus({
-      state: 'idle',
-      message: 'Ready when you are.',
-      updatedAt: new Date().toISOString(),
-    });
-    log('Settings reset to defaults.');
+    iconCache.clear();
     return { ...DEFAULT_SETTINGS };
   });
 
-  ipcMain.handle('executable:pick', async (event): Promise<PickExecutableResult> => {
-    if (!trustedSender(event) || !mainWindow) {
-      return { canceled: true };
+  ipcMain.handle('player:status', (event) => {
+    if (!trustedSender(event)) {
+      throw new Error('Untrusted IPC sender.');
     }
-    const result = await dialog.showOpenDialog(mainWindow, {
-      title: 'Choose your game or app',
-      properties: ['openFile'],
-      filters:
-        process.platform === 'win32'
-          ? [{ name: 'Applications', extensions: ['exe', 'com'] }]
-          : [{ name: 'All files', extensions: ['*'] }],
-    });
-    if (result.canceled || result.filePaths.length === 0) {
-      return { canceled: true };
-    }
-    return { canceled: false, path: result.filePaths[0] };
+    return readPlayerStatus(false);
   });
 
-  ipcMain.handle('app:launch', (event) => {
+  ipcMain.handle('player:check', (event) => {
     if (!trustedSender(event)) {
-      return { ok: false, error: 'Untrusted IPC sender.' } satisfies LaunchResult;
+      throw new Error('Untrusted IPC sender.');
     }
-    return launchApp();
+    return readPlayerStatus(true);
+  });
+
+  ipcMain.handle('player:install', (event) => {
+    if (!trustedSender(event)) {
+      throw new Error('Untrusted IPC sender.');
+    }
+    return installPlayer();
+  });
+
+  ipcMain.handle('player:play', (event, placeId: unknown) => {
+    if (!trustedSender(event)) {
+      throw new Error('Untrusted IPC sender.');
+    }
+    return playGame(typeof placeId === 'string' ? placeId : '');
+  });
+
+  ipcMain.handle('games:resolve', async (event, input: unknown) => {
+    if (!trustedSender(event)) {
+      throw new Error('Untrusted IPC sender.');
+    }
+    const value = typeof input === 'string' ? input.slice(0, 400) : '';
+    const game = await resolveGame(value);
+    log(`Resolved place ${game.placeId} to ${game.name}.`);
+    return game;
+  });
+
+  ipcMain.handle('games:icons', (event, placeIds: unknown) => {
+    if (!trustedSender(event)) {
+      throw new Error('Untrusted IPC sender.');
+    }
+    const ids = Array.isArray(placeIds) ? placeIds.filter((id): id is string => typeof id === 'string') : [];
+    return readGameIcons(ids);
   });
 
   ipcMain.handle('logs:open', async (event) => {
@@ -291,11 +546,7 @@ function registerIpc(): void {
     if (!trustedSender(event)) {
       throw new Error('Untrusted IPC sender.');
     }
-    return {
-      version: app.getVersion(),
-      platform: process.platform,
-      logsPath,
-    };
+    return { version: app.getVersion(), platform: process.platform, logsPath };
   });
 
   ipcMain.on('window:minimize', (event) => {
@@ -329,8 +580,8 @@ async function createWindow(): Promise<void> {
   }
 
   mainWindow = new BrowserWindow({
-    width: 1280,
-    height: 800,
+    width: 1180,
+    height: 760,
     minWidth: 900,
     minHeight: 600,
     frame: false,
@@ -348,10 +599,7 @@ async function createWindow(): Promise<void> {
     },
   });
 
-  mainWindow.once('ready-to-show', () => {
-    mainWindow?.show();
-    mainWindow?.webContents.send('launch-status', launchStatus);
-  });
+  mainWindow.once('ready-to-show', () => mainWindow?.show());
 
   mainWindow.on('close', (event) => {
     const settings = normalizeSettings(store.store);
@@ -394,7 +642,6 @@ if (!app.requestSingleInstanceLock()) {
 
 app.on('before-quit', () => {
   isQuitting = true;
-  launchedProcess?.unref();
 });
 
 app.on('window-all-closed', () => {

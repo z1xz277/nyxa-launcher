@@ -1,62 +1,45 @@
-![Nyxa](public/assets/nyxa-github-banner.png)
-
 # Nyxa
 
-A clean, minimal Windows launcher for a game or executable you choose.
+![Nyxa banner](public/assets/nyxa-github-banner.png)
+
+Nyxa is a minimal Windows bootstrapper for Roblox. It keeps the official Roblox Player up to date, keeps your favourite experiences in one glass library, and starts them through Roblox's own handler.
 
 ## Download
 
-Download **`Nyxa-Online-Setup.exe`** from the [latest GitHub release](https://github.com/z1xz277/nyxa-launcher/releases/latest). The small setup app downloads the full Nyxa installer from GitHub, verifies its SHA-256 checksum, and then starts the installation.
+Grab `Nyxa-Online-Setup.exe` from the [latest release](https://github.com/z1xz277/nyxa-launcher/releases/latest). It downloads the newest verified Nyxa build and installs it. `Nyxa-Setup-<version>.exe` is the full offline installer, and `SHA256SUMS.txt` lists the hashes for both.
 
-The release also includes `Nyxa-Setup-<version>.exe` for a full offline installation and `SHA256SUMS.txt` for verification.
-
-## Windows SmartScreen
-
-Nyxa is not code-signed. Windows may show **Windows protected your PC**. If you downloaded it directly from this repository, select **More info** and then **Run anyway**. Do not run copies obtained from untrusted sources.
+Windows shows a SmartScreen warning on first run because the builds are not code signed. Choose **More info → Run anyway** if the hash matches `SHA256SUMS.txt`.
 
 ## What Nyxa does
 
-- Launches a user-selected executable.
-- Passes user-saved command-line arguments.
-- Uses a user-selected working directory.
-- Saves launch and appearance preferences locally.
-- Never modifies the selected executable or its files.
+- **Detects the player.** Nyxa reads `%LOCALAPPDATA%\Roblox\Versions` and compares the installed build with the newest one Roblox publishes.
+- **Installs and updates.** It downloads `RobloxPlayerInstaller.exe` from Roblox's own CDN, refuses it unless the Authenticode signature is valid and issued to Roblox Corporation, then runs it.
+- **Keeps a library.** Paste a place ID or a `roblox.com/games/...` link. Nyxa reads the name, creator and icon from Roblox's public APIs and stores it locally.
+- **Launches games.** Play opens `roblox://experiences/start?placeId=...`, the same handler the Play button on roblox.com uses.
 
 ## What Nyxa never does
 
-Nyxa does not perform DLL injection, memory editing, anti-cheat bypass, process tampering, priority changes, application closing, or file deletion.
+Nyxa never injects DLLs, edits memory, modifies game files, changes process priorities, closes other apps or bypasses anti-cheat. It launches Roblox; it does not touch the game client.
 
 ## Development
 
 ```bash
-npm ci
-npm run dev
+npm install
+npm run dev        # Vite + Electron with hot reload
+npm run typecheck
+npm test
+npm run build
 ```
 
 ## Build the Windows installer
 
 ```bash
-npm run package:win
-npm run checksums
+npm run package:win      # release/Nyxa-Setup-<version>.exe
+npm run checksums        # release/SHA256SUMS.txt
 ```
 
-## Build the setup app
-
-```bash
-npm ci --prefix setup
-npm --prefix setup run tauri dev
-```
-
-Create the distributable setup with:
-
-```bash
-npm --prefix setup run tauri build
-```
-
-## Verification
-
-Every release includes `SHA256SUMS.txt`. The online setup refuses to start an installer unless its downloaded SHA-256 hash matches the published checksum.
+The online setup app lives in `setup/` (Tauri 2) and is built with `npm --prefix setup run tauri build`.
 
 ## Credits
 
-The mountain background is derived from an Unsplash photograph included in the application assets.
+Background photo: Yosemite at night. Icons: [lucide](https://lucide.dev). Fonts: Inter.
